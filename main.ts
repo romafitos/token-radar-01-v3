@@ -91,6 +91,6 @@ writeFileSync(join(out, 'dossier.json'), buildDossier(out, { text_max_bytes: TEX
 const c = model.ledger.count;
 process.stdout.write(
   `pre-token radar: ${model.ledger.total} protocols; ${board.length} ranked (watchlist ${c.watchlist ?? 0}/${snapshot.watchlist.length}, ` +
-    `off-list ${c.offlist ?? 0}, early ${c.early ?? 0}); ${c.priced ?? 0} traded tokens priced as comps; checksum ${check.checksum}\n` +
+    `off-list ${c.offlist ?? 0}, early ${c.early ?? 0}); ${c.priced ?? 0} traded tokens, ${model.comps} in scope priced as comps; checksum ${check.checksum}\n` +
     `pre-token radar: wrote board.json, data.js, dashboard/ (${pages.length} files), screenshots/ (${shots.length}) and dossier.json to ${out}\n`,
 );
