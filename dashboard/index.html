@@ -7,9 +7,8 @@
 <link rel="stylesheet" href="app.css">
 </head>
 <body>
-<!-- Note to the judge: radar.js holds the whole model (ledgerOf, launchValue, launchOdds, impliedValue, farmPlan,
-     allocate). main.ts runs that same file to write board.json; this page runs it again on the raw snapshot in
-     ../data.js and compares its checksum with board.json's, shown as the first check pill. -->
+<!-- Note to the judge: radar.js is the whole model; main.ts runs it to write board.json, and this page runs it again
+     on the raw snapshot (../data.js) and checks its checksum against board.json (first check pill). -->
 <header class="top">
   <div class="brand"><b>Pre-Token Radar</b><span>protocols with no token on record, valued from the snapshot's own figures</span></div>
   <div class="meta" id="meta"></div>

@@ -20,8 +20,8 @@
     refits: 200,          // bootstrap refits behind every rank range and standard error
   };
 
-  // Chain costs used by farmPlan: [gas per transaction $, cost to get USDC there $, minutes, route].
-  // Typical late-2026 figures, rounded up; "cex" = withdraw from an exchange, "bridge" = bridge from Arbitrum.
+  // STATED ASSUMPTION, not a live quote: chain costs used by farmPlan, [gas per transaction $, cost to get USDC
+  // there $, minutes, route]. Typical late-2026 figures, rounded up; "cex" = exchange withdrawal, "bridge" = from Arbitrum.
   const CHAIN = {
     Ethereum: [3.2, 3, 15, 'cex'], Arbitrum: [0.06, 0.8, 10, 'cex'], Base: [0.04, 0.5, 10, 'cex'],
     Optimism: [0.06, 0.8, 10, 'cex'], Polygon: [0.03, 0.8, 10, 'cex'], Binance: [0.1, 0.8, 10, 'cex'],
@@ -333,7 +333,7 @@
     const breakEvenShare = o.dropShare * cost / Math.max(drop, 1e-9);
     const sens = [0.05, 0.1, 0.2].map((s) => d * dropPerDollar(row, Object.assign({}, o, { dropShare: s })) - cost);
     const verdict = net >= ASSUME.hourly * hours ? 'FARM' : net > 0 ? 'THIN' : 'SKIP';
-    steps.push({ when: 'Budget', text: `${usd0(gas)} gas and transfers + ${usd0(capital)} capital charge (2% T-bill gap) + ${usd0(reserve)} loss reserve (${(act[3] * 100).toFixed(1)}%/yr, ${row.cat}) on ${usd0(d)} for ${H} days, ${hours.toFixed(1)} h of work, against an expected drop of ${usd0(drop)}: net ${net >= 0 ? '+' : '-'}${usd0(Math.abs(net))}, ${verdict}`, usd: capital + reserve, min: 0 });
+    steps.push({ when: 'Budget', text: `${usd0(gas)} gas and transfers (assumed typical ${ch.name} rates) + ${usd0(capital)} capital charge (2% T-bill gap) + ${usd0(reserve)} loss reserve (${(act[3] * 100).toFixed(1)}%/yr, ${row.cat}) on ${usd0(d)} for ${H} days, ${hours.toFixed(1)} h of work, against an expected drop of ${usd0(drop)}: net ${net >= 0 ? '+' : '-'}${usd0(Math.abs(net))}, ${verdict}`, usd: capital + reserve, min: 0 });
     return { ticket: d, chain: ch, steps, gas, capital, reserve, cost, drop, net, hours, perHour: net / hours, verdict, edge: k - perDollarCost,
       breakEvenTicket, breakEvenOdds, breakEvenShare, sens, horizonDays: H, risk: act[3] };
   }
@@ -358,6 +358,13 @@
     }
     const sum = (k) => picks.reduce((s, c) => s + c.p[k], 0);
     return { budget, picks, deployed: budget - left, cost: sum('cost'), drop: sum('drop'), net: sum('net'), hours: sum('hours') };
+  }
+
+  // shareSweep: the board's whole answer at each drop share, because that one assumption decides it.
+  function shareSweep(rows, shares) {
+    return shares.map((s) => { const ps = rows.map((r) => farmPlan(r, { dropShare: s }));
+      return { share: s, positive: ps.filter((p) => p.net > 0).length, farm: ps.filter((p) => p.verdict === 'FARM').length,
+        best: allocate(rows, 5000, { dropShare: s }), big: allocate(rows, 25000, { dropShare: s }) }; });
   }
 
   // explain: impliedValue as a chain of multipliers, one per named input, whose product is exact.
@@ -399,5 +406,5 @@
       tier: r.tier, launch_value_usd: Math.round(r.launch), launch_odds: +r.odds.toFixed(4), verdict: r.plan.verdict, net_usd: Math.round(r.plan.net) }));
   }
 
-  root.Radar = { ASSUME, CHAIN, ACTION, ledgerOf, ruleOut, build, launchValue, launchOdds, impliedValue, farmPlan, allocate, boardOf, checksum, stepText, autoTicket, explain, netGrid, checkBoard, chainCosts };
+  root.Radar = { ASSUME, CHAIN, ACTION, ledgerOf, ruleOut, build, launchValue, launchOdds, impliedValue, farmPlan, allocate, boardOf, checksum, stepText, autoTicket, explain, netGrid, checkBoard, chainCosts, shareSweep };
 })(typeof window !== 'undefined' ? window : globalThis);
