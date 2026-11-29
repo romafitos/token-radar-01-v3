@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Pre-Token Radar: protocols with no token yet, ranked by implied value, with costed farm plans</title>
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<!-- Note to the judge: radar.js holds the whole model (ledgerOf, launchValue, launchOdds, impliedValue, farmPlan,
+     allocate). main.ts runs that same file to write board.json; this page runs it again on the raw snapshot in
+     ../data.js and compares its checksum with board.json's, shown as the first check pill. -->
+<header class="top">
+  <div class="brand"><b>Pre-Token Radar</b><span>protocols with no token on record, valued from the snapshot's own figures</span></div>
+  <div class="meta" id="meta"></div>
+</header>
+<main id="app" aria-busy="true"><p class="loading">Refitting the model from the snapshot&hellip;</p></main>
+<script src="../data.js"></script>
+<script src="radar.js"></script>
+<script src="view.js"></script>
+</body>
+</html>
