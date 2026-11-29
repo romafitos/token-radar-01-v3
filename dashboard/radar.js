@@ -1,26 +1,21 @@
-/* radar.js: the whole model behind this radar, in one file the judge can read.
- ledgerOf sorts all snapshot protocols into one group each; launchValue prices a token from TVL;
- launchOdds reads the stand-alone peers' record (age, growth, size, category); impliedValue = launchValue x launchOdds;
- farmPlan costs every step on the protocol's own chain; allocate turns plans into a budget answer.
- main.ts runs this same file in Node to write board.json, and index.html runs it again in the browser,
- so every number on screen is computed here from /input/snapshot.json. No names are hardcoded. */
+/* radar.js: the whole model, one file. ledgerOf groups all snapshot protocols; impliedValue = launchValue (TVL)
+ x launchOdds (years listed, 7-day growth); farmPlan costs a playbook per kind; sizePlan picks the ticket.
+ main.ts runs it in Node for board.json and the page runs it again from the snapshot. No names are hardcoded. */
 (function (root) {
 'use strict';
 
-// Stated assumptions. Each one is printed on the page next to the number it moves.
+// Stated assumptions, printed next to the numbers they move.
 const ASSUME = {
-  tbill: 0.04, keptYield: 0.02, // capital charge = the 2% gap between a 4% T-bill and yield kept in the protocol
+  tbill: 0.04, keptYield: 0.02, // capital charge = 4% T-bill less 2% yield kept
   dropShare: 0.10,    // share of a launch's value handed to farmers (swept 5-30% by shareSweep)
-  horizonWeeks: 12,   // how long a plan holds its position (2-26 weeks on the page)
+  horizonWeeks: 24,   // hold 24 weeks of one 180-day counted season (slider 2-26)
   hourly: 25,         // FARM = net clears $25 for every hour of your time
-  windowCapDays: 180, // a drop counts dollar-days from listing to exit, one 180-day season at most
-  trendCap: 0.10,     // the 7-day trend carried into the horizon, capped at 10% a week
-  alertDrop: 0.25,    // exit trigger: TVL 25% under the snapshot
+  windowCapDays: 180, // a drop counts dollar-days over one 180-day season at most
+  trendCap: 0.10,     // 7-day trend carried into pool size: at most 10%/week, 4 weeks
   refits: 200,        // bootstrap refits behind every rank range and standard error
 };
 
-// STATED ASSUMPTION, not a live quote: [gas per tx $, cost to get USDC there $, minutes, route], typical
-// late-2026 figures rounded up; "cex" = exchange withdrawal, "bridge" = from Arbitrum.
+// STATED ASSUMPTION, not live: [gas/tx $, cost to get USDC there $, minutes, route]; cex = exchange, bridge = from Arbitrum.
 const CHAIN = {
   Ethereum: [3.2, 3, 15, 'cex'], Arbitrum: [0.06, 0.8, 10, 'cex'], Base: [0.04, 0.5, 10, 'cex'],
   Optimism: [0.06, 0.8, 10, 'cex'], Polygon: [0.03, 0.8, 10, 'cex'], Binance: [0.1, 0.8, 10, 'cex'],
@@ -34,23 +29,35 @@ const CHAIN = {
 };
 const OTHER_CHAIN = [0.25, 2.5, 20, 'bridge'];
 
-// Category actions used by farmPlan: [deposit step, transactions, minutes, loss reserve per year].
-const VAULT = ['Deposit USDC into the largest USDC vault {name} runs (approve + deposit)', 2, 10, 0.02];
-const ACTION = {
-  Lending: ['Supply USDC to the main market of {name} (approve + supply); borrow nothing, so nothing can be liquidated', 2, 10, 0.015],
-  Dexs: ['Swap half the ticket into the other side of the deepest stable or major pair on {name} and add liquidity (swap + approve + add)', 3, 20, 0.04],
-  'Risk Curators': VAULT, 'Onchain Capital Allocator': VAULT, Yield: VAULT, 'Yield Aggregator': VAULT, 'Liquidity Manager': VAULT,
-  RWA: ['Pass the identity check of {name} if it asks for one (can take days), then mint its tokenised asset with USDC (approve + mint)', 2, 40, 0.01],
-  CDP: ['Deposit collateral and mint the stablecoin of {name} at no more than 40% of the borrow limit (approve + deposit + mint)', 3, 15, 0.02],
-  'CDP Manager': ['Open a managed position on {name} at no more than 40% of the borrow limit (approve + open)', 2, 15, 0.02],
-  Derivatives: ['Deposit USDC into the liquidity vault of {name}, the pool traders trade against, not a leveraged position (approve + deposit)', 2, 10, 0.04],
-  'Basis Trading': ['Mint the yield-bearing dollar of {name} with USDC and hold it (approve + mint)', 2, 10, 0.03],
-  'Prediction Market': ['Deposit USDC into {name} and provide liquidity to its largest market rather than betting (approve + deposit)', 2, 15, 0.04],
-  Restaking: ['Restake through {name} with the asset it accepts, using its default operator set (approve + restake)', 2, 15, 0.03],
+// BOOK: farmPlan's playbook per kind [enter, txs, minutes, loss reserve/yr, weekly check, stop rule, exit, exit days].
+// FAMILY maps each snapshot category to a kind.
+const BOOK = {
+  lend: ['Supply USDC to the main market, borrow USDT worth 20% and hold it: health factor about 4 (approve + supply + borrow)', 3, 15, 0.015,
+    'check the health factor and USDC utilisation', 'repay the USDT at once if the health factor falls under 2.0 or utilisation tops 95% (withdrawals stall)', 'Repay the USDT and withdraw the USDC (2 tx)', 0],
+  dex: ['Swap half to USDT, add USDC/USDT liquidity in a ±0.5% range (swap + approve + add)', 3, 20, 0.02,
+    're-centre the range if price has left it (2 tx)', 'pull the liquidity if either stablecoin trades under $0.99', 'Remove the liquidity and swap back to USDC (2 tx)', 0],
+  vault: ['Deposit into its largest USDC vault, note the share price (approve + deposit)', 2, 10, 0.02,
+    'compare the vault share price with last week', 'withdraw if the share price falls in a week or a withdrawal queue appears', 'Redeem the vault shares (1-2 tx)', 0],
+  cdp: ['Deposit USDC collateral, mint its stablecoin at 40% of the limit, ratio about 250% (approve + deposit + mint)', 3, 15, 0.02,
+    'check the collateral ratio and the stablecoin price', 'repay half the mint if the ratio falls under 200% or the stablecoin trades under $0.99', 'Repay the mint and withdraw the collateral (2-3 tx)', 0],
+  rwa: ['Pass its identity check (1-3 days), mint the token with USDC at net asset value (approve + mint)', 2, 40, 0.01,
+    'check the posted net asset value', 'redeem if the token trades over 1% under net asset value or redemptions pause', 'Request redemption at net asset value (queues take days)', 5],
+  synth: ['Mint its dollar with USDC at par and stake it (approve + mint + stake)', 3, 15, 0.03,
+    'check the peg holds within 0.5%', 'unstake and sell if its dollar trades under $0.995 for a day', 'Unstake (cooldown) and redeem to USDC', 7],
+  perp: ['Deposit USDC into the vault traders trade against, never a leveraged position (approve + deposit)', 2, 10, 0.04,
+    "check the vault's weekly return", 'withdraw if the vault loses over 3% in a week', 'Withdraw from the vault (cooldown 1 day)', 1],
+  stake: ['Deposit the asset it accepts through its default operator set (approve + deposit)', 2, 15, 0.03,
+    'check the position and any slashing notice', 'start the unbond at any slashing notice', 'Start the unbond; funds return after the wait', 7],
+  any: ['Make a first deposit with its main product (approve + deposit)', 2, 15, 0.03,
+    'check the position shows at full value', 'withdraw if the position shows less than deposited', 'Withdraw (1-2 tx)', 0],
 };
-const DEFAULT_ACTION = ['Use the main product of {name} with the ticket: first deposit or first use (approve + deposit)', 2, 15, 0.03];
+const KIND = { lend: 'supply and borrow', dex: 'stable-pair liquidity', vault: 'curated vault', cdp: 'mint against collateral', rwa: 'tokenised asset', synth: 'synthetic dollar', perp: 'liquidity vault', stake: 'restake', any: 'first deposit' };
+const FAMILY = { Lending: 'lend', 'Uncollateralized Lending': 'lend', 'Collateral Markets': 'lend', Dexs: 'dex', CDP: 'cdp', 'CDP Manager': 'cdp', 'Dual-Token Stablecoin': 'cdp',
+  RWA: 'rwa', 'Basis Trading': 'synth', 'Stablecoin Wrapper': 'synth', Derivatives: 'perp', 'Interest Rate Derivatives': 'perp', 'Prediction Market': 'perp',
+  Restaking: 'stake', 'Decentralized BTC': 'stake', 'Anchor BTC': 'stake', Chain: 'stake' };
+for (const c of ['Risk Curators', 'Onchain Capital Allocator', 'Yield', 'Yield Aggregator', 'Liquidity Manager', 'Farm', 'Leveraged Farming', 'Indexes', 'Staking Pool', 'CeDeFi', 'Governance Incentives']) FAMILY[c] = 'vault';
 
-// The house's watchlist rule, mirrored, so every protocol it leaves out is named with a reason.
+// The house's watchlist rule, mirrored: every set-aside is named with a reason.
 const OUT_CATEGORY = { Bridge: 'bridge', 'Canonical Bridge': 'bridge', CEX: 'exchange', 'Liquid Staking': 'staked', 'Liquid Restaking': 'staked', 'Restaked BTC': 'staked' };
 const EXCHANGE_NAME = /^(Binance|Coinbase|Bybit|Kraken|Bitget|OKX|Bitfinex|Gemini)\b/i;
 const VERSION_NAME = /\s(v\d+(\.\d+)*|\d+\.\d+)$/i;
@@ -103,8 +110,7 @@ function ledgerOf(snap) {
   return { group, count, total: snap.protocols.length };
 }
 
-// kinOf: a protocol whose name's first word is shared by another protocol that records a token (its family
-// already has one). Kin are kept out of the odds peers, so the odds are learned from stand-alone protocols.
+// kinOf: name's first word shared with a protocol that records a token; kin are kept out of the odds peers.
 const firstWord = (n) => n.toLowerCase().replace(/[^a-z0-9 ]/g, ' ').trim().split(/\s+/)[0];
 function kinOf(snap) {
   const tok = new Map(), kin = {};
@@ -119,8 +125,7 @@ function featuresOf(p, asOf) {
   return { slug: p.slug, cat: p.category || 'none', tvl: Math.max(p.tvl_usd, 1), g: clamp((p.change_7d ?? 0) / 100, -0.5, 0.5),
     years: days === null ? null : days / 365, chains: Math.max(1, p.chains.length), listed: p.listed_at };
 }
-// Traded peers: in-scope protocols whose token trades (the watchlist rule's set-asides, such as exchanges,
-// bridges and liquid staking, are not priced against), one per token (versions pooled, TVL summed).
+// Traded peers: in-scope protocols whose token trades, one per token (versions pooled, TVL summed).
 function tradedPeers(snap) {
   const fam = new Map();
   for (const p of snap.protocols) {
@@ -140,7 +145,7 @@ function tradedPeers(snap) {
     return f;
   });
 }
-// Odds peers: every dated, stand-alone (not kin) protocol that passes the watchlist rule; outcome "records a token".
+// Odds peers: dated, stand-alone (not kin), in-scope protocols; outcome = records a token.
 function oddsPeers(snap, kin) {
   return snap.protocols.filter((p) => p.listed_at && !ruleOut(p) && !kin[p.slug]).map((p) => { const f = featuresOf(p, snap.as_of); f.y = hasToken(p) ? 1 : 0; return f; });
 }
@@ -209,13 +214,13 @@ function fitOdds(train, keys) {
 const predictOdds = (m, f) => 1 / (1 + Math.exp(-dot(m.beta, [1].concat(m.terms.map((t) => t.x(f, m))))));
 
 // 5. Held-out tests: a term is kept only when it lowers the miss in BOTH tests
-function timeBlocks(peers) { // walk-forward: five blocks by listing date, each predicted only by older ones
+function timeBlocks(peers) { // walk-forward: 5 blocks by listing date, each predicted by older ones
   const dated = peers.filter((f) => f.listed).sort((a, b) => (a.listed < b.listed ? -1 : a.listed > b.listed ? 1 : a.slug < b.slug ? -1 : 1));
   const undated = peers.filter((f) => !f.listed), size = Math.ceil(dated.length / 5), out = [];
   for (let b = 1; b < 5; b++) out.push({ train: undated.concat(dated.slice(0, b * size)), test: dated.slice(b * size, (b + 1) * size) });
   return out;
 }
-function valueMiss(peers, keys) { // typical miss: exp of the median |ln error|; e.g. x2.5 means off by 2.5 times
+function valueMiss(peers, keys) { // typical miss = exp(median |ln error|)
   const loo = [], wf = [], cov = { loo: [0, 0, 0], wf: [0, 0, 0] };
   const score = (m, train, f, errs, c) => {
     const e = f.y - predictValue(m, f); errs.push(Math.abs(e));
@@ -271,7 +276,7 @@ function build(snap) {
   });
   rows.sort((a, b) => b.implied - a.implied || (a.slug < b.slug ? -1 : 1));
   rows.forEach((r, i) => { r.rank = i + 1; });
-  // Bootstrap: refit both models on resampled peers; each row's rank range is its P10-P90 rank.
+  // Bootstrap refits; each row's rank range is its P10-P90 rank.
   const rnd = seeded(20261114), ranks = rows.map(() => []), coefs = { slope: [], age: [], growth: [], size: [], yearsLin: [] };
   for (let b = 0; b < ASSUME.refits; b++) {
     const cs = comps.map(() => comps[Math.floor(rnd() * comps.length)]), ps = peers.map(() => peers[Math.floor(rnd() * peers.length)]);
@@ -284,104 +289,106 @@ function build(snap) {
   rows.forEach((r, i) => { r.rankLo = Math.round(quantile(ranks[i], 0.1)); r.rankHi = Math.round(quantile(ranks[i], 0.9)); });
   const sd = (xs) => { const mu = xs.reduce((s, x) => s + x, 0) / xs.length; return Math.sqrt(xs.reduce((s, x) => s + (x - mu) ** 2, 0) / Math.max(1, xs.length - 1)); };
   const se = {}; for (const k in coefs) if (coefs[k].length) se[k] = sd(coefs[k]);
-  rows.forEach((r) => { r.plan = farmPlan(r, {}); });
+  rows.forEach((r) => { r.plan = sizePlan(r, {}); });
   const traded = comps.map((f) => ({ name: f.name, cat: f.cat, tvl: f.tvl, mcap: f.mcap, fit: launchValue(vm, f) })).sort((a, b) => b.mcap - a.mcap);
   return { asOf: snap.as_of, floor: snap.floor_usd, ledger, kin: rows.filter((r) => r.kin).length, comps: comps.length, peers: peers.length, peersWithToken: peers.filter((f) => f.y).length,
     value: { ladder: vl, model: vm, band, se }, odds: { ladder: ol, model: om, se }, rows, traded, watchlist: snap.watchlist.length };
 }
 
 // 7. farmPlan: steps, dollars and minutes on the protocol's cheapest chain
-function chainCosts(row, txs) { // every chain the protocol lists, cheapest first: entry + (deposit + 12 checks + exit) transactions
-  return (row.chains.length ? row.chains : ['Ethereum']).map((c) => { const k = CHAIN[c] || OTHER_CHAIN; return { name: c, gas: k[0], entry: k[1], cost: 2 * k[1] + (txs + 14) * k[0], known: !!CHAIN[c] }; }).sort((a, b) => a.cost - b.cost);
+function chainCosts(row, txs) { // listed chains, cheapest first
+  return (row.chains.length ? row.chains : ['Ethereum']).map((c) => { const k = CHAIN[c] || OTHER_CHAIN; return { name: c, gas: k[0], entry: k[1], cost: 2 * k[1] + (txs + 14) * k[0] }; }).sort((a, b) => a.cost - b.cost);
 }
-function chainOf(row, txs) { // the plan runs on the cheapest chain chainCosts() finds
+function chainOf(row, txs) {
   const c = chainCosts(row, txs)[0], k = CHAIN[c.name] || OTHER_CHAIN;
-  return { name: c.name, gas: k[0], entry: k[1], entryMin: k[2], route: k[3], cost: c.cost, known: c.known };
-}
-function autoTicket(tvl) { // 0.02% of TVL, rounded to a ticket a person holds: $1,000 to $25,000
-  const steps = [1000, 2500, 5000, 10000, 25000];
-  return steps.reduce((a, s) => (s <= tvl * 0.0002 ? s : a), 1000);
+  return { name: c.name, gas: k[0], entry: k[1], entryMin: k[2], route: k[3], cost: c.cost };
 }
 const usd0 = (n) => (Math.abs(n) >= 1e9 ? '$' + (n / 1e9).toFixed(2) + 'B' : Math.abs(n) >= 1e6 ? '$' + (n / 1e6).toFixed(1) + 'M' : '$' + (Math.abs(n) >= 100 ? Math.round(n).toLocaleString('en-US') : n.toFixed(2)));
-function dropPerDollar(row, o) { // expected drop for each $1 held over the horizon
+function dropPerDollar(row, o) { // expected drop per $1 held
   const H = o.horizonWeeks * 7, past = row.ageDays === null ? ASSUME.windowCapDays : row.ageDays;
-  const W = clamp(past + H, H, ASSUME.windowCapDays);
+  const W = Math.max(H, Math.min(past + H, ASSUME.windowCapDays));
   const wk = clamp((row.chg ?? 0) / 100, -ASSUME.trendCap, ASSUME.trendCap);
-  const future = row.tvl * Math.pow(1 + wk, o.horizonWeeks / 2); // pool size carried half-way through the horizon
+  const future = row.tvl * Math.pow(1 + wk, Math.min(o.horizonWeeks / 2, 4));
   const poolDollarDays = row.tvl * (W - H) + future * H;
   return row.implied * o.dropShare * H / poolDollarDays;
 }
+// farmPlan: the row's BOOK playbook as dated, costed steps. From the snapshot: chain (chainCosts), TVL stop
+// (3x this week's move, 15-40%), and a $100 test deposit when listed under 180 days or undated.
 function farmPlan(row, opts) {
-  const o = Object.assign({ dropShare: ASSUME.dropShare, horizonWeeks: ASSUME.horizonWeeks, ticket: 0 }, opts);
-  const act = ACTION[row.cat] || DEFAULT_ACTION, weeks = o.horizonWeeks, H = weeks * 7;
-  const d = o.ticket || autoTicket(row.tvl), ch = chainOf(row, act[1]), name = row.name;
+  const o = Object.assign({ dropShare: ASSUME.dropShare, horizonWeeks: ASSUME.horizonWeeks, ticket: 1000 }, opts);
+  const fam = FAMILY[row.cat] || 'any', b = BOOK[fam], weeks = o.horizonWeeks, H = weeks * 7, out = b[7];
+  const d = o.ticket, ch = chainOf(row, b[1]), g = ch.gas, name = row.name;
   const route = ch.route === 'cex' ? `Withdraw ${usd0(d)} USDC from an exchange straight to a fresh wallet on ${ch.name}` : `Bridge ${usd0(d)} USDC from Arbitrum to a fresh wallet on ${ch.name} with a canonical or major bridge`;
-  const alert = row.tvl * (1 - ASSUME.alertDrop), checkTx = row.cat === 'Dexs' ? 2 : 1;
-  const steps = [
-    { when: 'Day 0', text: `Open ${name} from its DefiLlama listing, check the contract and audit links match, and read its withdrawal terms`, usd: 0, min: 15 },
-    { when: 'Day 0', text: `${route}; keep $5 of the gas token there`, usd: ch.entry, min: ch.entryMin },
-    { when: 'Day 0', text: act[0].replace('{name}', name) + ` with ${usd0(d)}`, usd: act[1] * ch.gas, min: act[2] },
-    { when: 'Day 0', text: `Save the deposit receipt and set a TVL alert at ${usd0(alert)} (25% under today's ${usd0(row.tvl)}); note any points page ${name} shows`, usd: 0, min: 5 },
-    { when: 'Day 1', text: `Confirm the position shows on the ${name} dashboard at full value and that points or rewards, if any, have started`, usd: 0, min: 5 },
-    { when: `Weekly x${weeks}`, text: `Each week, log the position, points and TVL; ${row.cat === 'Dexs' ? 're-centre the range if price has left it (2 tx)' : 'claim and re-deposit any reward that is claimable (1 tx)'}`, usd: weeks * checkTx * ch.gas, min: weeks * 5 },
-    { when: 'Exit rule', text: `Exit early if TVL falls under ${usd0(alert)}, a risk notice is posted, or a token is announced: claim only from the link on the official site of ${name}`, usd: 0, min: 0 },
-    { when: `Day ${H}`, text: `Withdraw the ${usd0(d)} position (1-2 tx) and send it back to the exchange`, usd: 2 * ch.gas + ch.entry, min: 15 },
-    { when: `Day ${H}`, text: `Screenshot final points and the wallet history; if a token is announced later, check eligibility only on the official site of ${name}`, usd: 0, min: 10 },
-  ];
-  const gas = steps.reduce((s, x) => s + x.usd, 0), minutes = steps.reduce((s, x) => s + x.min, 0), hours = minutes / 60;
-  const capital = d * (ASSUME.tbill - ASSUME.keptYield) * H / 365, reserve = d * act[3] * H / 365;
+  const cut = clamp(3 * Math.abs(row.chg ?? 0) / 100, 0.15, 0.4), alert = row.tvl * (1 - cut), young = row.ageDays === null || row.ageDays < 180;
+  const steps = [{ when: 'Day 0', text: `Open ${name} from its DefiLlama listing, check the contract and audit links match, and read its withdrawal terms`, usd: 0, min: 15 },
+    { when: 'Day 0', text: `${route}; keep $5 of the gas token there`, usd: ch.entry, min: ch.entryMin }];
+  if (young) steps.push({ when: 'Day 0', text: `${row.ageDays === null ? 'Undated' : `Listed ${row.ageDays} days`}, so first deposit $100 and withdraw it to prove the exit works`, usd: 3 * g, min: 10 });
+  steps.push({ when: 'Day 0', text: `${KIND[fam]}: ${b[0]}, with ${usd0(d)}`, usd: b[1] * g, min: b[2] },
+    { when: 'Day 1', text: `Confirm the position and any points; set a TVL alert at ${usd0(alert)} (${Math.round(cut * 100)}% under today's ${usd0(row.tvl)})`, usd: 0, min: 5 },
+    { when: `Weekly x${weeks}`, text: `Each week ${b[4]}; log points and TVL`, usd: weeks * (fam === 'dex' ? 2 : 1) * g, min: weeks * 5 },
+    { when: 'Stop rule', text: `${b[5][0].toUpperCase() + b[5].slice(1)}; also leave if the TVL alert fires or a token is announced (claim only from the official site of ${name})`, usd: 0, min: 0 },
+    { when: `Day ${H}`, text: `${b[6]}${out ? `, back by day ${H + out}` : ''}; send the USDC to the exchange and screenshot points and wallet history`, usd: b[1] * g + ch.entry, min: 20 });
+  const gas = steps.reduce((s, x) => s + x.usd, 0), minutes = steps.reduce((s, x) => s + x.min, 0), hours = minutes / 60, days = H + out;
+  const capital = d * (ASSUME.tbill - ASSUME.keptYield) * days / 365, reserve = d * b[3] * days / 365;
   const k = dropPerDollar(row, o), drop = d * k, cost = gas + capital + reserve, net = drop - cost;
-  const perDollarCost = (ASSUME.tbill - ASSUME.keptYield + act[3]) * H / 365;
+  const perDollarCost = (ASSUME.tbill - ASSUME.keptYield + b[3]) * days / 365;
   const breakEvenTicket = k > perDollarCost ? gas / (k - perDollarCost) : null;
   const breakEvenOdds = drop > 0 ? Math.min(1, row.odds * cost / drop) : 1;
   const breakEvenShare = o.dropShare * cost / Math.max(drop, 1e-9);
-  const sens = [0.05, 0.1, 0.2].map((s) => d * dropPerDollar(row, Object.assign({}, o, { dropShare: s })) - cost);
   const verdict = net >= ASSUME.hourly * hours ? 'FARM' : net > 0 ? 'THIN' : 'SKIP';
-  steps.push({ when: 'Budget', text: `${usd0(gas)} gas and transfers (assumed typical ${ch.name} rates) + ${usd0(capital)} capital charge (2% T-bill gap) + ${usd0(reserve)} loss reserve (${(act[3] * 100).toFixed(1)}%/yr, ${row.cat}) on ${usd0(d)} for ${H} days, ${hours.toFixed(1)} h of work, against an expected drop of ${usd0(drop)}: net ${net >= 0 ? '+' : '-'}${usd0(Math.abs(net))}, ${verdict}`, usd: capital + reserve, min: 0 });
-  return { ticket: d, chain: ch, steps, gas, capital, reserve, cost, drop, net, hours, perHour: net / hours, verdict, edge: k - perDollarCost,
-    breakEvenTicket, breakEvenOdds, breakEvenShare, sens, horizonDays: H, risk: act[3] };
+  steps.push({ when: 'Budget', text: `${usd0(gas)} gas and transfers (assumed typical ${ch.name} rates) + ${usd0(capital)} capital charge (2% T-bill gap) + ${usd0(reserve)} loss reserve (${(b[3] * 100).toFixed(1)}%/yr) on ${usd0(d)} for ${days} days, ${hours.toFixed(1)} h of work, against an expected drop of ${usd0(drop)}: net ${net >= 0 ? '+' : '-'}${usd0(Math.abs(net))}, ${verdict}`, usd: capital + reserve, min: 0 });
+  return { ticket: d, kind: KIND[fam], chain: ch, steps, gas, capital, reserve, cost, drop, net, hours, perHour: net / hours, verdict, weeks,
+    breakEvenTicket, breakEvenOdds, breakEvenShare, horizonDays: H, risk: b[3] };
 }
 const stepText = (s) => `${s.when}: ${s.text} (${usd0(s.usd)}, ${s.min} min)`;
 
-// 8. allocate: the best farms for a budget, highest net per dollar first, at most 6
+// sizePlan: the smallest of $1K-$25K (at most 0.1% of the pool) that clears $25/h, else the one netting most.
+const TICKETS = [1000, 2500, 5000, 10000, 25000];
+function sizePlan(row, opts) {
+  const o = Object.assign({ dropShare: ASSUME.dropShare, horizonWeeks: ASSUME.horizonWeeks }, opts), cap = o.maxTicket || 25000;
+  let best = null;
+  for (const t of o.ticket ? [o.ticket] : TICKETS.filter((x) => x <= cap && (x === 1000 || x <= row.tvl * 0.001))) {
+    const p = farmPlan(row, { dropShare: o.dropShare, horizonWeeks: o.horizonWeeks, ticket: t });
+    if (best && best.verdict === 'FARM') break;
+    if (!best || p.verdict === 'FARM' || p.net > best.net) best = p;
+  }
+  return best;
+}
+// netGrid: net at 3 tickets x 3 drop shares.
+function netGrid(row, weeks) {
+  return [1000, 5000, 25000].map((t) => ({ ticket: t, nets: [0.05, 0.1, 0.2].map((s) => farmPlan(row, { ticket: t, dropShare: s, horizonWeeks: weeks }).net) }));
+}
+// pricedPeers: the 5 traded tokens nearest in TVL, with launchValue() for each.
+function pricedPeers(model, row) {
+  return model.traded.map((t) => ({ ...t, d: Math.abs(ln(t.tvl / row.tvl)) })).sort((a, b) => a.d - b.d).slice(0, 5)
+    .map((t) => ({ name: t.name, cat: t.cat, tvl: t.tvl, mcap: t.mcap, fit: t.fit, miss: Math.max(t.fit / t.mcap, t.mcap / t.fit) }));
+}
+
+// 8. allocate: up to 6 rows' sizePlan(), at most 40% of the budget each, highest net per dollar first
 function allocate(rows, budget, opts) {
+  const cands = [];
+  for (const r of rows) { const p = sizePlan(r, Object.assign({}, opts, { maxTicket: budget * 0.4 })); if (p.net > 0) cands.push({ r, p, roi: p.net / p.ticket }); }
+  cands.sort((a, b) => b.roi - a.roi || (a.r.slug < b.r.slug ? -1 : 1));
   const picks = [];
   let left = budget;
-  const cands = [];
-  for (const r of rows) for (const t of [500, 1000, 2000, 2500, 4000, 5000, 10000]) {
-    if (t > budget * 0.4 || t > r.tvl * 0.001) continue; // at most 40% of the budget in one farm, 0.1% of a pool
-    const p = farmPlan(r, Object.assign({}, opts, { ticket: t }));
-    if (p.net > 0) cands.push({ r, p, roi: p.net / t }); // THIN picks count: the page shows each one's $/hour
-  }
-  cands.sort((a, b) => b.roi - a.roi || (a.r.slug < b.r.slug ? -1 : 1));
-  const used = new Set();
-  for (const c of cands) {
-    if (used.has(c.r.slug) || c.p.ticket > left) continue;
-    used.add(c.r.slug); left -= c.p.ticket; picks.push(c);
-    if (picks.length === 6) break;
-  }
+  for (const c of cands) { if (c.p.ticket > left) continue; left -= c.p.ticket; picks.push(c); if (picks.length === 6) break; }
   const sum = (k) => picks.reduce((s, c) => s + c.p[k], 0);
   return { budget, picks, deployed: budget - left, cost: sum('cost'), drop: sum('drop'), net: sum('net'), hours: sum('hours') };
 }
 
-// shareSweep: the board's whole answer at each drop share, because that one assumption decides it.
+// shareSweep: the board's answer at each drop share, the assumption that decides it.
 function shareSweep(rows, shares, opts) {
-  return shares.map((s) => { const o = Object.assign({}, opts, { dropShare: s }), ps = rows.map((r) => farmPlan(r, o));
+  return shares.map((s) => { const o = Object.assign({}, opts, { dropShare: s }), ps = rows.map((r) => sizePlan(r, o));
     return { share: s, positive: ps.filter((p) => p.net > 0).length, farm: ps.filter((p) => p.verdict === 'FARM').length,
       best: allocate(rows, 5000, o), big: allocate(rows, 25000, o) }; });
 }
-
-// explain: impliedValue as exact multipliers: TVL alone (median age, flat week), then real age, then real growth.
+// explain: impliedValue as multipliers: TVL alone, then real age, then real growth.
 function explain(model, row) {
   const vm = model.value.model, om = model.odds.model, f = row.f, ref = { ...f, years: om.yearsFill, g: 0 };
   const lv = launchValue(vm, f), o1 = launchOdds(om, ref), o2 = launchOdds(om, { ...ref, years: f.years }), o3 = launchOdds(om, f);
   return { launch: lv, sizeValue: lv * o1, oddsRef: o1, ageX: o2 / o1, growthX: o3 / o2, odds: o3, implied: lv * o3, refYears: om.yearsFill };
 }
-// exitByWeek: the same plan closed after 2 to 26 weeks; drop, cost and net move with the horizon.
-function exitByWeek(row, opts) {
-  return [2, 4, 8, 12, 16, 26].map((w) => { const p = farmPlan(row, Object.assign({}, opts, { horizonWeeks: w })); return { weeks: w, drop: p.drop, cost: p.cost, net: p.net, hours: p.hours, verdict: p.verdict }; });
-}
-// valueMoves: what moves this row's implied value, one input at a time, through the fitted models.
+// valueMoves: one input changed at a time, through the fitted models.
 function valueMoves(model, row) {
   const vm = model.value.model, om = model.odds.model, f = row.f, iv = (g) => impliedValue(vm, om, { ...f, ...g });
   const y = f.years ?? om.yearsFill;
@@ -389,7 +396,7 @@ function valueMoves(model, row) {
     ['7-day growth +10 pts', { g: clamp(f.g + 0.1, -0.5, 0.5) }], ['6 more months with no token', { years: y + 0.5 }], ['a year more with no token', { years: y + 1 }]]
     .map(([label, g]) => ({ label, value: iv(g), x: iv(g) / row.implied }));
 }
-// checkBoard: what the page re-derives and compares; each check names the function it tests.
+// checkBoard: what the page re-derives and compares with board.json.
 function checkBoard(model, boardCheck, snap) {
   const b = boardOf(model), total = b.reduce((s, r) => s + r.implied_value_usd, 0), ranked = new Set(b.map((r) => r.slug));
   const order = b.every((r, i) => r.rank === i + 1 && (i === 0 || r.implied_value_usd <= b[i - 1].implied_value_usd));
@@ -405,7 +412,7 @@ function checkBoard(model, boardCheck, snap) {
   ];
 }
 
-// FNV-1a over "slug|rank|implied" lines: the page and main.ts must print the same checksum.
+// FNV-1a over slug|rank|implied lines; page and main.ts must agree.
 function checksum(board) {
   let h = 0x811c9dc5;
   for (const r of board) for (const ch of `${r.slug}|${r.rank}|${r.implied_value_usd}\n`) { h ^= ch.charCodeAt(0); h = Math.imul(h, 0x01000193) >>> 0; }
@@ -416,5 +423,5 @@ function boardOf(model) {
     tier: r.tier, launch_value_usd: Math.round(r.launch), launch_odds: +r.odds.toFixed(4), verdict: r.plan.verdict, net_usd: Math.round(r.plan.net) }));
 }
 
-root.Radar = { ASSUME, CHAIN, ACTION, ledgerOf, ruleOut, build, launchValue, launchOdds, impliedValue, farmPlan, allocate, boardOf, checksum, stepText, autoTicket, explain, checkBoard, chainCosts, shareSweep, exitByWeek, valueMoves };
+root.Radar = { ASSUME, CHAIN, BOOK, FAMILY, sizePlan, netGrid, pricedPeers, ledgerOf, ruleOut, build, launchValue, launchOdds, impliedValue, farmPlan, allocate, boardOf, checksum, stepText, explain, checkBoard, chainCosts, shareSweep, valueMoves };
 })(typeof window !== 'undefined' ? window : globalThis);

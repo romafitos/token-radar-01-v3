@@ -23,12 +23,12 @@ async function shot(name, height, patch, q = quality) {
   await page.screenshot({ path: join(shotDir, name), type: 'jpeg', quality: q });
 }
 // Detail view: the best-ranked row whose own plan nets above zero (a plan worth reading step by step).
-const first = await page.evaluate(() => window.radarModel.rows.find((r) => r.plan.net > 0).slug);
+const first = await page.evaluate(() => window.radarModel.rows.find((r) => r.plan.verdict === "FARM").slug);
 const pick = process.env.DETAIL || first;
 const top = await page.evaluate(() => window.radarModel.rows[0].slug);
 await shot('1-board.jpg', 1600, { open: null, answer: true, evidence: false, desk: false, limit: 9, inline: top });
 await shot('2-detail.jpg', 1440, { open: pick, inline: null });
-await shot('3-filtered.jpg', 1280, { open: null, head: false, answer: false, evidence: true, desk: true, verdict: 'THIN', sort: 'net', dir: -1, budget: 25000, limit: 10 });
+await shot('3-filtered.jpg', 1280, { open: null, head: false, answer: false, evidence: true, desk: true, verdict: 'FARM', sort: 'net', dir: -1, budget: 25000, limit: 10 });
 await browser.close();
 if (errors.length) { console.error('page errors:\n' + errors.join('\n')); process.exit(1); }
 console.log('shots written to', shotDir, 'detail =', pick);
