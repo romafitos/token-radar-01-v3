@@ -29,7 +29,7 @@ Scroll: [0.08, 1.5, 15, 'bridge'], Unichain: [0.03, 1.5, 15, 'bridge'], 'Hyperli
 };
 const OTHER_CHAIN = [0.25, 2.5, 20, 'bridge'];
 
-// BOOK per kind: [enter, txs, min, loss/yr, check, stop, exit, exit days]; FAMILY: category -> kind.
+// BOOK: [enter,txs,min,loss/yr,check,stop,exit,days]; FAMILY: cat->kind
 const BOOK = {
 lend: ['Supply USDC to the main market, borrow USDT worth 20% and hold it: health factor about 4 (approve + supply + borrow)', 3, 15, 0.015,
 'check the health factor and USDC utilisation', 'repay the USDT at once if the health factor falls under 2.0 or utilisation tops 95% (withdrawals stall)', 'Repay the USDT and withdraw the USDC (2 tx)', 0],
@@ -89,7 +89,7 @@ for (let r = n - 1; r >= 0; r--) { let s = M[r][n]; for (let k = r + 1; k < n; k
 return x;
 }
 
-// 1. Ledger: every snapshot protocol in exactly one group
+// 1. Ledger: each protocol in one group
 function ruleOut(p) {
 if (OUT_CATEGORY[p.category]) return OUT_CATEGORY[p.category];
 if (EXCHANGE_NAME.test(p.name)) return 'exchange';
@@ -144,12 +144,12 @@ f.y = ln(mcap); f.name = big.name; f.mcap = mcap;
 return f;
 });
 }
-// Odds peers: all but bridges, CEX, liquid staking; y = has token.
+// Odds peers: no bridge/CEX/LST; y = has token.
 function oddsPeers(snap) {
 return snap.protocols.filter((p) => !OUT_CATEGORY[p.category]).map((p) => { const f = featuresOf(p, snap.as_of); f.y = hasToken(p) ? 1 : 0; return f; });
 }
 
-// 3. launchValue: ln(cap) from the size curve, fitted on traded peers
+// 3. launchValue: size curve on traded peers
 const VALUE_TERMS = [
 { key: 'size', label: 'size curve, ln TVL', x: (f) => ln(f.tvl / 1e8) },
 { key: 'growth', label: '7-day TVL growth', x: (f) => f.g },
@@ -212,7 +212,7 @@ return m;
 }
 const predictOdds = (m, f) => 1 / (1 + Math.exp(-dot(m.beta, [1].concat(m.terms.map((t) => t.x(f, m))))));
 
-// 5. Held-out tests: a term is kept only when it lowers the miss in BOTH tests
+// 5. Held-out: keep a term only if BOTH tests improve
 function timeBlocks(peers) { // older predict newer
 const dated = peers.filter((f) => f.listed).sort((a, b) => (a.listed < b.listed ? -1 : a.listed > b.listed ? 1 : a.slug < b.slug ? -1 : 1));
 const undated = peers.filter((f) => !f.listed), size = Math.ceil(dated.length / 5), out = [];
@@ -261,7 +261,7 @@ return { steps, keys, final: best, base: steps[0] };
 const valueLadder = (peers) => ladder(peers, VALUE_TERMS, valueMiss, 'loo', 0.99, 'flat median multiple of TVL');
 const oddsLadder = (peers) => ladder(peers, ODDS_TERMS, oddsMiss, 'cv', 0.995, 'base rate of peers');
 
-// 6. impliedValue for every ranked protocol, with bootstrap rank ranges
+// 6. impliedValue + bootstrap rank ranges
 function launchValue(m, f) { return Math.exp(predictValue(m, f)); }
 function launchOdds(m, f) { return predictOdds(m, f); }
 function impliedValue(vm, om, f) { return launchValue(vm, f) * launchOdds(om, f); }
@@ -301,7 +301,7 @@ return { asOf: snap.as_of, floor: snap.floor_usd, ledger, kin: rows.filter((r) =
 value: { ladder: vl, model: vm, band, se }, odds: { ladder: ol, model: om, se }, rows, traded, watchlist: snap.watchlist.length };
 }
 
-// 7. farmPlan: steps, dollars and minutes on the protocol's cheapest chain
+// 7. farmPlan: steps, $, minutes
 function chainCosts(row, txs) {
 return (row.chains.length ? row.chains : ['Ethereum']).map((c) => { const k = CHAIN[c] || OTHER_CHAIN; return { name: c, gas: k[0], entry: k[1], cost: 2 * k[1] + (txs + 14) * k[0] }; }).sort((a, b) => a.cost - b.cost);
 }

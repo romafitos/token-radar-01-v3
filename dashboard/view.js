@@ -1,4 +1,4 @@
-// view.js: refits radar.js on ../data.js, checkBoard() vs board.json, renders board, detail, filters.
+// view.js: refit radar.js on data.js, checkBoard(), render.
 (function () {
 'use strict';
 const S = window.SNAPSHOT, R = window.Radar;
@@ -171,10 +171,10 @@ return `<div class="dhead"><button class="back" data-back="1">← Board</button>
 <div class="detail"><div class="panel calc"><h2>How <span class="fn">impliedValue()</span> is built for this row</h2>
 <p class="eq">implied value = <span class="fn">launchValue</span>(TVL) × <span class="fn">launchOdds</span>(TVL, category, time with no token, 7-day growth)</p>
 <div class="row2"><span>Value · TVL ${money(r.tvl)} → size curve fitted on ${M.comps} traded tokens</span><b>${money(x.launch)}</b></div>
-<div class="row2"><span>Odds · a peer of this size and category, median age ${x.refYears.toFixed(1)} yr, flat week</span><b>× ${pct(x.oddsRef, 1)}</b></div>
+<div class="row2"><span>Base odds · peer of this size+category, age ${x.refYears.toFixed(1)} yr, flat week</span><b>base ${pct(x.oddsRef, 1)}</b></div>
 <div class="row2"><span>Odds · time with no token: ${age(r.ageDays)}</span><b>× ${x.ageX.toFixed(3)}</b></div>
 <div class="row2"><span>Odds · 7-day growth: ${chg(r.chg)}</span><b>× ${x.growthX.toFixed(3)}</b></div>
-<div class="row2 total"><span>= ${money(x.launch)} × ${pct(x.odds, 1)} odds = implied value</span><b>${money(x.implied)}</b></div>
+<div class="row2 total"><span>= ${money(x.launch)} × ${pct(x.odds, 1)} row odds <small>(base × age × growth)</small></span><b>${money(x.implied)}</b></div>
 <h2 class="mt">Where each figure enters · held-out tests</h2>
 <table class="ladder"><tr><th>Figure</th><th class="n">In value: LOO · WF miss</th><th class="n">In odds: Brier · WF</th><th class="n">This row</th></tr>${enter}</table>
 <p class="note">Size alone misses ×${VL.final.loo.toFixed(2)} · ×${VL.final.wf.toFixed(2)} (flat ×${VL.base.loo.toFixed(2)} · ×${VL.base.wf.toFixed(2)}). Growth and age were fitted into the value too and made walk-forward worse, so they are not value terms; they enter through the odds, where both tests improve (${M.peers} peers, AUC ${OL.final.aucCv.toFixed(2)}). Odds are the peers' record, not a promise.</p>
