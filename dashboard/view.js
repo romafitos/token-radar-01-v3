@@ -1,4 +1,4 @@
-// view.js: refits radar.js on ../data.js, checks it against board.json (checkBoard), renders board, detail, filters. No network.
+// view.js: refits radar.js on ../data.js, checkBoard() vs board.json, renders board, detail, filters.
 (function () {
 'use strict';
 const S = window.SNAPSHOT, R = window.Radar;
@@ -36,9 +36,9 @@ function hero() {
 function kpis() {
   const v = VL.final, o = OL.final, w = M.rows.map((r) => r.rankHi - r.rankLo).sort((x, y) => x - y), t10 = M.rows.slice(0, 10).filter((r) => r.rankHi <= 10).length;
   return `<div class="kpis">
-  <div class="kpi"><h3>Held-out value miss</h3><div class="big">×${v.wf.toFixed(2)} <small>vs ×${VL.base.wf.toFixed(2)} flat</small></div><p>walk-forward by listing date; leave-one-out ×${v.loo.toFixed(2)}; ${M.comps} traded tokens</p></div>
+  <div class="kpi"><h3>Held-out value miss</h3><div class="big">×${v.wf.toFixed(2)} <small>vs ×${VL.base.wf.toFixed(2)} flat</small></div><p>walk-forward by listing date; leave-one-out ×${v.loo.toFixed(2)}; robust fit, ${M.comps} traded tokens</p></div>
   <div class="kpi"><h3>Is the range honest?</h3><div class="big">${pct(v.inside50[1])} <small>in P25–P75</small></div><p>stated 50%; leave-one-out ${pct(v.inside50[0])}; within ×3 of the real cap ${pct(v.within3[1])}</p></div>
-  <div class="kpi"><h3>Token odds, Brier</h3><div class="big">${o.wf.toFixed(3)} <small>vs ${OL.base.wf.toFixed(3)} base</small></div><p>walk-forward; ten-fold ${o.cv.toFixed(3)} vs ${OL.base.cv.toFixed(3)}; ${M.peers} stand-alone dated peers, ${M.peersWithToken} record a token</p></div>
+  <div class="kpi"><h3>Token odds, held-out</h3><div class="big">AUC ${o.aucCv.toFixed(2)} <small>Brier ${o.cv.toFixed(3)} vs ${OL.base.cv.toFixed(3)} base</small></div><p>ten-fold; walk-forward AUC ${o.aucWf.toFixed(2)}, Brier ${o.wf.toFixed(3)} vs ${OL.base.wf.toFixed(3)}; ${M.peers} peers, ${M.peersWithToken} record a token</p></div>
   <div class="kpi"><h3>Terms that survived</h3><div class="big">${keptV} of ${nV} · ${keptO} of ${nO}</div><p>value · odds; kept only if both held-out tests improve</p></div>
   <div class="kpi"><h3>Rank stability</h3><div class="big">±${(w[w.length >> 1] / 2).toFixed(1)} <small>places</small></div><p>median P10–P90 range, ${A.refits} refits; ${t10} of the top 10 stay top 10</p></div>
   </div>`;
@@ -56,7 +56,7 @@ function answer() {
   <p class="note">Half the plans break even at a ${pct(be[be.length >> 1])} drop share or less. Gas costs are stated assumptions (CHAIN in radar.js).</p></div></div>`;
 }
 function formula() {
-  return `<div class="formula"><span class="fn">impliedValue()</span> = <span class="fn">launchValue()</span> <b>TVL size curve</b> × <span class="fn">launchOdds()</span> <b>time with no token</b> × <b>7-day growth</b>, from ${M.peers} stand-alone peers' record (${M.odds.model.terms.map((t) => t.label).join(', ')}). Launch value = exp(${M.value.model.beta[0].toFixed(2)} + ${M.value.model.beta[1].toFixed(3)} × ln(TVL / $100M)), fitted on ${M.comps} traded tokens. Each term was tested held-out (see <span class="fn">valueLadder()</span>, <span class="fn">oddsLadder()</span>). A token is never promised: the odds are how often peers like it record one.</div>`;
+  return `<div class="formula"><span class="fn">impliedValue()</span> = <span class="fn">launchValue()</span> <b>TVL size curve</b> × <span class="fn">launchOdds()</span> <b>time with no token</b> × <b>7-day growth</b>, from ${M.peers} peers' record (${M.odds.model.terms.map((t) => t.label).join(', ')}). Launch value = exp(${M.value.model.beta[0].toFixed(2)} + ${M.value.model.beta[1].toFixed(3)} × ln(TVL / $100M)), fitted on ${M.comps} traded tokens. Each term was tested held-out (see <span class="fn">valueLadder()</span>, <span class="fn">oddsLadder()</span>). A token is never promised: the odds are how often peers like it record one.</div>`;
 }
 function ledger() {
   const parts = [['watchlist', 'Ranked · watchlist', 'var(--watch)'], ['offlist', 'Ranked · off-list, above the floor', 'var(--off)'], ['early', 'Ranked · early, below the floor', 'var(--early)'],
@@ -71,13 +71,13 @@ function ledger() {
 function evidence() {
   if (!st.evidence) return '';
   const vrow = (s) => `<tr><td>${esc(s.label)}</td><td class="n">×${s.loo.toFixed(2)}</td><td class="n">×${s.wf.toFixed(2)}</td><td class="${s.verdict === 'kept' ? 'kept' : s.verdict === 'baseline' ? '' : 'notkept'}">${s.verdict.replace('tested, ', '')}</td></tr>`;
-  const orow = (s) => `<tr><td>${esc(s.label)}</td><td class="n">${s.cv.toFixed(3)}</td><td class="n">${s.wf.toFixed(3)}</td><td class="${s.verdict === 'kept' ? 'kept' : s.verdict === 'baseline' ? '' : 'notkept'}">${s.verdict.replace('tested, ', '')}</td></tr>`;
+  const orow = (s) => `<tr><td>${esc(s.label)}</td><td class="n">${s.cv.toFixed(3)} · ${s.label[0] === '+' ? s.aucCv.toFixed(2) : '–'}</td><td class="n">${s.wf.toFixed(3)}</td><td class="${s.verdict === 'kept' ? 'kept' : s.verdict === 'baseline' ? '' : 'notkept'}">${s.verdict.replace('tested, ', '')}</td></tr>`;
   const se = M.value.se, b = M.odds.model.beta, keys = M.odds.model.terms.map((t) => t.key);
   const coef = (k, lbl) => { const j = keys.indexOf(k); return j < 0 ? '' : `${lbl} ${b[j + 1] >= 0 ? '+' : ''}${b[j + 1].toFixed(2)} ± ${(se[k] || 0).toFixed(2)}`; };
   return `<div class="panel"><h2>Out-of-sample evidence <span>· <span class="fn">valueLadder()</span> <span class="fn">oddsLadder()</span>: a term is kept only if it lowers the miss in BOTH tests (walk-forward: older listings predict newer)</span></h2>
   <div class="two"><table class="ladder"><tr><th>Launch value · term</th><th class="n">Leave-one-out</th><th class="n">Walk-forward</th><th></th></tr>${VL.steps.map(vrow).join('')}</table>
-  <table class="ladder"><tr><th>Token odds · term</th><th class="n">Ten-fold</th><th class="n">Walk-forward</th><th></th></tr>${OL.steps.map(orow).join('')}</table>
-  <div><p class="note"><b>Reading it.</b> Growth and age do not price a traded token better, but tell which peers record one, so they enter through the odds. ${M.kin} KIN rows (<span class="fn">kinOf()</span>) are ranked, not learned from.</p>
+  <table class="ladder"><tr><th>Token odds · term</th><th class="n">Ten-fold Brier · AUC</th><th class="n">Walk-forward</th><th></th></tr>${OL.steps.map(orow).join('')}</table>
+  <div><p class="note"><b>Reading it.</b> Growth and age do not price a traded token better, but tell which peers record one, so they enter through the odds. Peers: every protocol but bridges, exchanges and liquid staking. ${M.kin} KIN rows (<span class="fn">kinOf()</span>) share a name with a token: flagged.</p>
   <p class="note"><b>Bootstrap, ${A.refits} refits:</b> size slope ${M.value.model.beta[1].toFixed(3)} ± ${(se.slope || 0).toFixed(3)}; odds ${[coef('age', 'ln years'), coef('yearsLin', 'years'), coef('size', 'ln TVL'), coef('growth', '7-day growth')].filter(Boolean).join(', ')}. Board rank ranges = P10–P90 over these.</p></div></div></div>`;
 }
 
@@ -144,7 +144,7 @@ function inlinePlan(r, p) {
 function exportRows(kind) {
   const rows = filtered().map((r) => { const p = plan(r); return { rank: r.rank, slug: r.slug, name: r.name, tier: r.tier, category: r.cat, tvl_usd: r.tvl, change_7d: r.chg, days_no_token: r.ageDays,
     token_odds: +r.odds.toFixed(4), implied_value_usd: r.implied, p25_usd: Math.round(r.p25), p75_usd: Math.round(r.p75), verdict: p.verdict, ticket_usd: p.ticket, chain: p.chain.name, cost_usd: +p.cost.toFixed(2), net_usd: +p.net.toFixed(2), hours: +p.hours.toFixed(2) }; });
-  const text = kind === 'json' ? JSON.stringify(rows, null, 1) : [Object.keys(rows[0] || {}).join(',')].concat(rows.map((o) => Object.values(o).map((v) => (typeof v === 'string' && /[,"]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v)).join(','))).join('\n');
+  const text = kind === 'json' ? JSON.stringify(rows, null, 1) : [Object.keys(rows[0] || {}).join(',')].concat(rows.map((o) => Object.values(o).map((v) => (typeof v === 'string' ? JSON.stringify(v) : v)).join(','))).join('\n');
   const a = document.createElement('a');
   a.href = URL.createObjectURL(new Blob([text], { type: kind === 'json' ? 'application/json' : 'text/csv' }));
   a.download = `pre-token-radar-${M.asOf.slice(0, 10)}.${kind}`; a.click();
@@ -156,8 +156,7 @@ function desk() {
   return `<div class="panel"><h2>Best farms for ${seg('budget', [[1000, '$1,000'], [5000, '$5,000'], [25000, '$25,000']])} <span>· <span class="fn">allocate()</span> over the rows shown: best net per dollar first, ≤40% of the budget in one farm</span></h2>
   ${a.picks.length ? `<table class="alloc"><tr><th>#</th><th>Protocol</th><th class="n">Ticket</th><th class="n">Cost</th><th class="n">Expected drop</th><th class="n">Net</th><th class="n">Time</th><th class="n">Per hour</th><th>Verdict</th></tr>${rows}
   <tfoot><tr><td></td><td>${a.picks.length} farms · ${money(st.budget - a.deployed)} left in T-bills</td><td class="n">${money(a.deployed)}</td><td class="n">${money(a.cost)}</td><td class="n">${money(a.drop)}</td><td class="n pos">${signed(a.net)}</td><td class="n">${a.hours.toFixed(1)} h</td><td class="n">${signed(a.net / Math.max(a.hours, 0.1))}/h</td><td></td></tr></tfoot></table>`
-      : `<p>No row shown nets above zero at a ${pct(st.share)} drop share: hold T-bills, or widen the filter.</p>`}
-  <p class="note">Net after gas, transfers, 2% capital charge and a loss reserve per kind; THIN = positive, under $${A.hourly}/h.</p></div>`;
+      : `<p>No row shown nets above zero at a ${pct(st.share)} drop share: hold T-bills, or widen the filter.</p>`}</div>`;
 }
 
 function detail(r) {
@@ -170,7 +169,7 @@ function detail(r) {
   <div class="row2"><span>× time with no token: ${age(r.ageDays)}</span><b>× ${x.ageX.toFixed(3)}</b></div>
   <div class="row2"><span>× 7-day growth: ${chg(r.chg)}</span><b>× ${x.growthX.toFixed(3)}</b></div>
   <div class="row2 total"><span>= implied value</span><b>${money(x.implied)}</b></div>
-  <p class="note"><span class="fn">launchOdds()</span> = ${pct(x.odds, 1)}: a logistic fit on ${M.peers} stand-alone dated peers (${M.peersWithToken} record a token) with ${om.terms.map((t) => t.label).join(', ')}. Held-out miss of the launch value ×${VL.final.wf.toFixed(2)} walk-forward. The odds are the peers' record, not a promise of a token.</p>
+  <p class="note"><span class="fn">launchOdds()</span> = ${pct(x.odds, 1)}: a logistic fit on ${M.peers} peers (${M.peersWithToken} record a token; held-out AUC ${OL.final.aucCv.toFixed(2)}) with ${om.terms.map((t) => t.label).join(', ')}. Held-out miss of the launch value ×${VL.final.wf.toFixed(2)} walk-forward. The odds are the peers' record, not a promise of a token.</p>
   <h2 class="mt">What moves the value · <span class="fn">valueMoves()</span></h2>
   <table class="ladder"><tr><th>If, all else as today</th><th class="n">Implied value</th><th class="n">Change</th></tr>${mv.map((m) => `<tr><td>${m.label}</td><td class="n">${money(m.value)}</td><td class="n ${m.x >= 1 ? 'pos' : 'neg'}">×${m.x.toFixed(2)}</td></tr>`).join('')}</table>
   <h2 class="mt">Nearest priced peers · <span class="fn">pricedPeers()</span></h2>

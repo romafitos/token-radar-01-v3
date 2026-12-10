@@ -7,15 +7,15 @@
 // Stated assumptions, printed next to the numbers they move.
 const ASSUME = {
   tbill: 0.04, keptYield: 0.02, // capital charge = 4% T-bill less 2% yield kept
-  dropShare: 0.10,    // share of a launch's value handed to farmers (swept 5-30% by shareSweep)
-  horizonWeeks: 24,   // hold 24 weeks of one 180-day counted season (slider 2-26)
+  dropShare: 0.10,    // share of a launch handed to farmers (shareSweep: 5-30%)
+  horizonWeeks: 24,   // hold 24 weeks (slider 2-26)
   hourly: 25,         // FARM = net clears $25 for every hour of your time
-  windowCapDays: 180, // a drop counts dollar-days over one 180-day season at most
-  trendCap: 0.10,     // 7-day trend carried into pool size: at most 10%/week, 4 weeks
-  refits: 200,        // bootstrap refits behind every rank range and standard error
+  windowCapDays: 180, // a drop counts dollar-days over one 180-day season
+  trendCap: 0.10,     // 7-day trend carried into pool size: <=10%/week, 4 weeks
+  refits: 200,        // bootstrap refits: rank ranges, standard errors
 };
 
-// STATED ASSUMPTION, not live: [gas/tx $, cost to get USDC there $, minutes, route]; cex = exchange, bridge = from Arbitrum.
+// STATED ASSUMPTION, not live: [gas/tx $, USDC entry $, minutes, route: cex = exchange, bridge = from Arbitrum].
 const CHAIN = {
   Ethereum: [3.2, 3, 15, 'cex'], Arbitrum: [0.06, 0.8, 10, 'cex'], Base: [0.04, 0.5, 10, 'cex'],
   Optimism: [0.06, 0.8, 10, 'cex'], Polygon: [0.03, 0.8, 10, 'cex'], Binance: [0.1, 0.8, 10, 'cex'],
@@ -110,7 +110,7 @@ function ledgerOf(snap) {
   return { group, count, total: snap.protocols.length };
 }
 
-// kinOf: name's first word shared with a protocol that records a token; kin are kept out of the odds peers.
+// kinOf: name's first word shared with a protocol that records a token (KIN tag).
 const firstWord = (n) => n.toLowerCase().replace(/[^a-z0-9 ]/g, ' ').trim().split(/\s+/)[0];
 function kinOf(snap) {
   const tok = new Map(), kin = {};
@@ -145,57 +145,57 @@ function tradedPeers(snap) {
     return f;
   });
 }
-// Odds peers: dated, stand-alone (not kin), in-scope protocols; outcome = records a token.
-function oddsPeers(snap, kin) {
-  return snap.protocols.filter((p) => p.listed_at && !ruleOut(p) && !kin[p.slug]).map((p) => { const f = featuresOf(p, snap.as_of); f.y = hasToken(p) ? 1 : 0; return f; });
+// Odds peers: all but bridges, exchanges and liquid staking, dated or not; y = records a token.
+function oddsPeers(snap) {
+  return snap.protocols.filter((p) => !OUT_CATEGORY[p.category]).map((p) => { const f = featuresOf(p, snap.as_of); f.y = hasToken(p) ? 1 : 0; return f; });
 }
 
 // 3. launchValue: ln(cap) from the size curve, fitted on traded peers
 const VALUE_TERMS = [
   { key: 'size', label: 'size curve, ln TVL', x: (f) => ln(f.tvl / 1e8) },
-  { key: 'cat', label: 'category effect, ridge 16', cat: true },
   { key: 'growth', label: '7-day TVL growth', x: (f) => f.g },
   { key: 'age', label: 'years listed, ln', x: (f, m) => ln(1 + (f.years ?? m.yearsFill)) },
   { key: 'chains', label: 'chain count, ln', x: (f) => ln(f.chains) },
 ];
 function fitValue(train, keys) {
-  const terms = VALUE_TERMS.filter((t) => keys.includes(t.key) && t.x), useCat = keys.includes('cat');
-  const m = { keys, terms, offset: !keys.includes('size'), yearsFill: median(train.map((f) => f.years).filter((v) => v !== null)) || 1, cat: {} };
+  const terms = VALUE_TERMS.filter((t) => keys.includes(t.key));
+  const m = { keys, terms, offset: !keys.includes('size'), yearsFill: median(train.map((f) => f.years).filter((v) => v !== null)) || 1 };
   const rows = train.map((f) => [1].concat(terms.map((t) => t.x(f, m))));
   const ys = train.map((f) => f.y - (m.offset ? ln(f.tvl) : 0));
   if (!terms.length) m.beta = [median(ys)];
   else {
     const k = rows[0].length, A = Array.from({ length: k }, () => new Array(k).fill(0)), b = new Array(k).fill(0);
-    rows.forEach((r, i) => { for (let a = 0; a < k; a++) { b[a] += r[a] * ys[i]; for (let c = 0; c < k; c++) A[a][c] += r[a] * r[c]; } });
-    for (let a = 1; a < k; a++) A[a][a] += 1e-6;
-    m.beta = solve(A, b);
-  }
-  if (useCat) {
-    const sum = {}, n = {};
-    train.forEach((f, i) => { const r = ys[i] - dot(m.beta, rows[i]); sum[f.cat] = (sum[f.cat] || 0) + r; n[f.cat] = (n[f.cat] || 0) + 1; });
-    for (const c in sum) m.cat[c] = sum[c] / (n[c] + 16);
+    let w = rows.map(() => 1); // robust: Tukey bisquare (4.685 x MAD), 20 reweighted passes
+    for (let it = 0; it < 20; it++) {
+      A.forEach((r) => r.fill(0)); b.fill(0);
+      rows.forEach((r, i) => { for (let a = 0; a < k; a++) { b[a] += w[i] * r[a] * ys[i]; for (let c = 0; c < k; c++) A[a][c] += w[i] * r[a] * r[c]; } });
+      for (let a = 1; a < k; a++) A[a][a] += 1e-6;
+      m.beta = solve(A, b);
+      const e = rows.map((r, i) => ys[i] - dot(m.beta, r)), s = 4.685 * (median(e.map(Math.abs)) / 0.6745 || 1);
+      w = e.map((x) => (Math.abs(x) < s ? (1 - (x / s) ** 2) ** 2 : 0));
+    }
   }
   return m;
 }
 const dot = (b, r) => b.reduce((s, v, i) => s + v * r[i], 0);
 function predictValue(m, f) { // ln of the token's market cap if it launched today
-  return dot(m.beta, [1].concat(m.terms.map((t) => t.x(f, m)))) + (m.cat[f.cat] || 0) + (m.offset ? ln(f.tvl) : 0);
+  return dot(m.beta, [1].concat(m.terms.map((t) => t.x(f, m)))) + (m.offset ? ln(f.tvl) : 0);
 }
 
 // 4. launchOdds: logistic fit on the peers' record
 const ODDS_TERMS = [
   { key: 'yearsLin', label: 'years listed', x: (f, m) => f.years ?? m.yearsFill },
-  { key: 'cat', label: 'category token share, shrunk', x: (f, m) => { const s = m.share[f.cat] ?? m.base; return ln(s / (1 - s)); } },
+  { key: 'undated', label: 'no listing date', x: (f) => (f.years === null ? 1 : 0) },
+  { key: 'cat', label: 'category token share, shrunk to 30', x: (f, m) => { const s = m.share[f.cat] ?? m.base; return ln(s / (1 - s)); } },
   { key: 'size', label: 'size, ln TVL', x: (f) => ln(f.tvl / 1e8) },
   { key: 'growth', label: '7-day TVL growth', x: (f) => f.g },
   { key: 'chains', label: 'chain count, ln', x: (f) => ln(f.chains) },
-  { key: 'age', label: 'years listed, ln', x: (f, m) => ln(1 + (f.years ?? m.yearsFill)) },
 ];
 function fitOdds(train, keys) {
   const base = train.reduce((s, f) => s + f.y, 0) / train.length, k = {}, n = {};
   train.forEach((f) => { k[f.cat] = (k[f.cat] || 0) + f.y; n[f.cat] = (n[f.cat] || 0) + 1; });
   const share = {};
-  for (const c in n) share[c] = clamp((k[c] + 4 * base) / (n[c] + 4), 0.01, 0.99);
+  for (const c in n) share[c] = clamp((k[c] + 30 * base) / (n[c] + 30), 0.01, 0.99);
   const m = { keys, terms: ODDS_TERMS.filter((t) => keys.includes(t.key)), base, share, yearsFill: median(train.map((f) => f.years).filter((v) => v !== null)) || 1 };
   const X = train.map((f) => [1].concat(m.terms.map((t) => t.x(f, m)))), d = X[0].length;
   let beta = new Array(d).fill(0); beta[0] = ln(base / (1 - base));
@@ -214,7 +214,7 @@ function fitOdds(train, keys) {
 const predictOdds = (m, f) => 1 / (1 + Math.exp(-dot(m.beta, [1].concat(m.terms.map((t) => t.x(f, m))))));
 
 // 5. Held-out tests: a term is kept only when it lowers the miss in BOTH tests
-function timeBlocks(peers) { // walk-forward: 5 blocks by listing date, each predicted by older ones
+function timeBlocks(peers) { // walk-forward: 5 blocks by listing date, older predict newer
   const dated = peers.filter((f) => f.listed).sort((a, b) => (a.listed < b.listed ? -1 : a.listed > b.listed ? 1 : a.slug < b.slug ? -1 : 1));
   const undated = peers.filter((f) => !f.listed), size = Math.ceil(dated.length / 5), out = [];
   for (let b = 1; b < 5; b++) out.push({ train: undated.concat(dated.slice(0, b * size)), test: dated.slice(b * size, (b + 1) * size) });
@@ -232,22 +232,29 @@ function valueMiss(peers, keys) { // typical miss = exp(median |ln error|)
   const pct = (c) => [c[1] / c[0], c[2] / c[0]];
   return { loo: Math.exp(median(loo)), wf: Math.exp(median(wf)), within3: [pct(cov.loo)[0], pct(cov.wf)[0]], inside50: [pct(cov.loo)[1], pct(cov.wf)[1]] };
 }
-function oddsMiss(peers, keys) { // Brier score, ten-fold by slug order and walk-forward by listing date
-  let s1 = 0, n1 = 0, s2 = 0, n2 = 0;
+// auc: Mann-Whitney rank AUC, ties halved
+function auc(ps) {
+  const s = ps.slice().sort((a, b) => a[0] - b[0]);
+  let r = 0, n1 = 0, i = 0;
+  while (i < s.length) { let j = i; while (j < s.length && s[j][0] === s[i][0]) j++; for (let q = i; q < j; q++) if (s[q][1]) { r += (i + j + 1) / 2; n1++; } i = j; }
+  return (r - n1 * (n1 + 1) / 2) / (n1 * (s.length - n1));
+}
+function oddsMiss(peers, keys) { // Brier and AUC: ten-fold by slug order, walk-forward by listing date
+  const cv = [], wf = [], brier = (ps) => ps.reduce((s, [p, y]) => s + (p - y) ** 2, 0) / ps.length;
   for (let k = 0; k < 10; k++) {
     const train = peers.filter((_, i) => i % 10 !== k), m = fitOdds(train, keys);
-    peers.forEach((f, i) => { if (i % 10 === k) { s1 += (predictOdds(m, f) - f.y) ** 2; n1++; } });
+    peers.forEach((f, i) => { if (i % 10 === k) cv.push([predictOdds(m, f), f.y]); });
   }
-  for (const blk of timeBlocks(peers)) { const m = fitOdds(blk.train, keys); blk.test.forEach((f) => { s2 += (predictOdds(m, f) - f.y) ** 2; n2++; }); }
-  return { cv: s1 / n1, wf: s2 / n2 };
+  for (const blk of timeBlocks(peers)) { const m = fitOdds(blk.train, keys); blk.test.forEach((f) => wf.push([predictOdds(m, f), f.y])); }
+  return { cv: brier(cv), wf: brier(wf), aucCv: auc(cv), aucWf: auc(wf) };
 }
-// ladder: add each term in order; keep it only if it lowers the miss in BOTH held-out tests (by tol).
+// ladder: add terms in order; keep one only if it lowers the miss in BOTH tests.
 function ladder(peers, terms, miss, m1, tol, base) {
   let keys = [], best = miss(peers, keys);
-  const steps = [{ label: base, [m1]: best[m1], wf: best.wf, verdict: 'baseline' }];
+  const steps = [{ ...best, label: base, verdict: 'baseline' }];
   for (const t of terms) {
     const r = miss(peers, keys.concat(t.key)), kept = r[m1] < best[m1] * tol && r.wf < best.wf * tol;
-    steps.push({ label: '+ ' + t.label, [m1]: r[m1], wf: r.wf, verdict: kept ? 'kept' : 'tested, not kept' });
+    steps.push({ ...r, label: '+ ' + t.label, verdict: kept ? 'kept' : 'tested, not kept' });
     if (kept) { keys = keys.concat(t.key); best = r; }
   }
   return { steps, keys, final: best, base: steps[0] };
@@ -262,7 +269,7 @@ function impliedValue(vm, om, f) { return launchValue(vm, f) * launchOdds(om, f)
 
 function build(snap) {
   const ledger = ledgerOf(snap), byGroup = (g) => snap.protocols.filter((p) => ledger.group[p.slug] === g);
-  const kin = kinOf(snap), comps = tradedPeers(snap), peers = oddsPeers(snap, kin);
+  const kin = kinOf(snap), comps = tradedPeers(snap), peers = oddsPeers(snap);
   const vl = valueLadder(comps), ol = oddsLadder(peers);
   const vm = fitValue(comps, vl.keys), om = fitOdds(peers, ol.keys);
   const resid = comps.map((f) => f.y - predictValue(vm, f));
@@ -312,8 +319,7 @@ function dropPerDollar(row, o) { // expected drop per $1 held
   const poolDollarDays = row.tvl * (W - H) + future * H;
   return row.implied * o.dropShare * H / poolDollarDays;
 }
-// farmPlan: the row's BOOK playbook as dated, costed steps. From the snapshot: chain (chainCosts), TVL stop
-// (3x this week's move, 15-40%), and a $100 test deposit when listed under 180 days or undated.
+// farmPlan: the row's BOOK playbook as dated, costed steps; chain, TVL stop (3x the 7-day move) and test deposit come from the snapshot.
 function farmPlan(row, opts) {
   const o = Object.assign({ dropShare: ASSUME.dropShare, horizonWeeks: ASSUME.horizonWeeks, ticket: 1000 }, opts);
   const fam = FAMILY[row.cat] || 'any', b = BOOK[fam], weeks = o.horizonWeeks, H = weeks * 7, out = b[7];
@@ -342,7 +348,7 @@ function farmPlan(row, opts) {
 }
 const stepText = (s) => `${s.when}: ${s.text} (${usd0(s.usd)}, ${s.min} min)`;
 
-// sizePlan: the smallest of $1K-$25K (at most 0.1% of the pool) that clears $25/h, else the one netting most.
+// sizePlan: smallest $1K-$25K ticket (<=0.1% of pool) clearing $25/h, else the best net.
 const TICKETS = [1000, 2500, 5000, 10000, 25000];
 function sizePlan(row, opts) {
   const o = Object.assign({ dropShare: ASSUME.dropShare, horizonWeeks: ASSUME.horizonWeeks }, opts), cap = o.maxTicket || 25000;
@@ -364,7 +370,7 @@ function pricedPeers(model, row) {
     .map((t) => ({ name: t.name, cat: t.cat, tvl: t.tvl, mcap: t.mcap, fit: t.fit, miss: Math.max(t.fit / t.mcap, t.mcap / t.fit) }));
 }
 
-// 8. allocate: up to 6 rows' sizePlan(), at most 40% of the budget each, highest net per dollar first
+// 8. allocate: up to 6 sizePlan()s, <=40% of budget each, best net per dollar first
 function allocate(rows, budget, opts) {
   const cands = [];
   for (const r of rows) { const p = sizePlan(r, Object.assign({}, opts, { maxTicket: budget * 0.4 })); if (p.net > 0) cands.push({ r, p, roi: p.net / p.ticket }); }
@@ -423,5 +429,5 @@ function boardOf(model) {
     tier: r.tier, launch_value_usd: Math.round(r.launch), launch_odds: +r.odds.toFixed(4), verdict: r.plan.verdict, net_usd: Math.round(r.plan.net) }));
 }
 
-root.Radar = { ASSUME, CHAIN, BOOK, FAMILY, sizePlan, netGrid, pricedPeers, ledgerOf, ruleOut, build, launchValue, launchOdds, impliedValue, farmPlan, allocate, boardOf, checksum, stepText, explain, checkBoard, chainCosts, shareSweep, valueMoves };
+root.Radar = { ASSUME, build, boardOf, checksum, checkBoard, explain, valueMoves, sizePlan, netGrid, pricedPeers, allocate, shareSweep };
 })(typeof window !== 'undefined' ? window : globalThis);

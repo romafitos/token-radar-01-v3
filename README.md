@@ -8,8 +8,8 @@ protocols that record no token, ranks them by an implied value and gives each on
 - `ledgerOf()` puts every snapshot protocol into exactly one group: ranked (watchlist, off-list above
   the floor, early below it), token trades (priced comps), token recorded with no usable cap, or set
   aside by the watchlist's own rule (bridge, exchange, liquid staking, version or wrapped name).
-- `launchValue()` is a size curve, ln(cap) against ln(TVL), fitted on the tokens that trade.
-- `launchOdds()` is a logistic fit on dated peers: how often a protocol like this one records a token,
+- `launchValue()` is a size curve, ln(cap) against ln(TVL), fitted robustly (Tukey bisquare) on the tokens that trade.
+- `launchOdds()` is a logistic fit on 525 peers (all but bridges, exchanges, liquid staking; held-out AUC and Brier shown): how often a protocol like this one records a token,
   given how long it has been listed, its size and its 7-day TVL growth.
 - `impliedValue()` = launch value x launch odds. The detail view splits it into one multiplier per input.
 - Every candidate term goes through two held-out tests (leave-one-out or ten-fold, and walk-forward by
