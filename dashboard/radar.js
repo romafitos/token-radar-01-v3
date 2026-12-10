@@ -220,16 +220,17 @@ for (let b = 1; b < 5; b++) out.push({ train: undated.concat(dated.slice(0, b * 
 return out;
 }
 function valueMiss(peers, keys) { // typical miss = exp(median |ln error|)
-const loo = [], wf = [], cov = { loo: [0, 0, 0], wf: [0, 0, 0] };
+const loo = [], wf = [], cov = { loo: [0, 0, 0, 0], wf: [0, 0, 0, 0] };
 const score = (m, train, f, errs, c) => {
 const e = f.y - predictValue(m, f); errs.push(Math.abs(e));
 const r = train.map((t) => t.y - predictValue(m, t));
-c[0]++; if (Math.abs(e) <= ln(3)) c[1]++; if (e >= quantile(r, 0.25) && e <= quantile(r, 0.75)) c[2]++;
+const In = (q) => e >= quantile(r, q) && e <= quantile(r, 1 - q);
+c[0]++; if (Math.abs(e) <= ln(3)) c[1]++; if (In(0.25)) c[2]++; if (In(0.1)) c[3]++;
 };
 peers.forEach((f, i) => { const train = peers.filter((_, j) => j !== i); score(fitValue(train, keys), train, f, loo, cov.loo); });
 for (const blk of timeBlocks(peers)) { const m = fitValue(blk.train, keys); blk.test.forEach((f) => score(m, blk.train, f, wf, cov.wf)); }
-const pct = (c) => [c[1] / c[0], c[2] / c[0]];
-return { loo: Math.exp(median(loo)), wf: Math.exp(median(wf)), within3: [pct(cov.loo)[0], pct(cov.wf)[0]], inside50: [pct(cov.loo)[1], pct(cov.wf)[1]] };
+const pct = (j) => [cov.loo[j] / cov.loo[0], cov.wf[j] / cov.wf[0]];
+return { loo: Math.exp(median(loo)), wf: Math.exp(median(wf)), within3: pct(1), inside50: pct(2), inside80: pct(3) };
 }
 // auc: Mann-Whitney rank AUC, ties halved
 function auc(ps) {

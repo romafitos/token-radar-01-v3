@@ -37,7 +37,7 @@ function kpis() {
 const v = VL.final, o = OL.final, w = M.rows.map((r) => r.rankHi - r.rankLo).sort((x, y) => x - y), t10 = M.rows.slice(0, 10).filter((r) => r.rankHi <= 10).length;
 return `<div class="kpis">
 <div class="kpi"><h3>Held-out value miss</h3><div class="big">×${v.wf.toFixed(2)} <small>vs ×${VL.base.wf.toFixed(2)} flat</small></div><p>walk-forward by listing date; leave-one-out ×${v.loo.toFixed(2)}; robust fit, ${M.comps} traded tokens</p></div>
-<div class="kpi"><h3>Is the range honest?</h3><div class="big">${pct(v.inside50[1])} <small>in P25–P75</small></div><p>stated 50%; leave-one-out ${pct(v.inside50[0])}; within ×3 of the real cap ${pct(v.within3[1])}</p></div>
+<div class="kpi"><h3>Is the range honest?</h3><div class="big">${pct(v.inside50[1])} · ${pct(v.inside80[1])} <small>held out</small></div><p>stated P25–P75 50% · P10–P90 80%, walk-forward; leave-one-out ${pct(v.inside50[0])} · ${pct(v.inside80[0])}; within ×3 ${pct(v.within3[1])}</p></div>
 <div class="kpi"><h3>Token odds, held-out</h3><div class="big">AUC ${o.aucCv.toFixed(2)} <small>Brier ${o.cv.toFixed(3)} vs ${OL.base.cv.toFixed(3)} base</small></div><p>ten-fold; walk-forward AUC ${o.aucWf.toFixed(2)}, Brier ${o.wf.toFixed(3)} vs ${OL.base.wf.toFixed(3)}; ${M.peers} peers, ${M.peersWithToken} record a token</p></div>
 <div class="kpi"><h3>Terms that survived</h3><div class="big">${keptV} of ${nV} · ${keptO} of ${nO}</div><p>value · odds; kept only if both held-out tests improve</p></div>
 <div class="kpi"><h3>Rank stability</h3><div class="big">±${(w[w.length >> 1] / 2).toFixed(1)} <small>places</small></div><p>median P10–P90 range, ${A.refits} refits; ${t10} of the top 10 stay top 10</p></div>
