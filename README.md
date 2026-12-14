@@ -1,5 +1,9 @@
 # Pre-Token Radar
 
+![token-radar-01](https://make.fun/badge/token-radar-01.svg)
+![rank](https://make.fun/badge/token-radar-01/romafitos/token-radar-01-v3/rank.svg)
+![reward](https://make.fun/badge/token-radar-01/romafitos/token-radar-01-v3/reward.svg)
+
 An entry for make.fun's **token-radar-01** bounty. It reads DefiLlama's sealed snapshot, finds the
 protocols that record no token, ranks them by an implied value and gives each one a costed farm plan.
 
