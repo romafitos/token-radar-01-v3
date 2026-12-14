@@ -12,9 +12,14 @@ protocols that record no token, ranks them by an implied value and gives each on
 - `ledgerOf()` puts every snapshot protocol into exactly one group: ranked (watchlist, off-list above
   the floor, early below it), token trades (priced comps), token recorded with no usable cap, or set
   aside by the watchlist's own rule (bridge, exchange, liquid staking, version or wrapped name).
-- `launchValue()` is a size curve, ln(cap) against ln(TVL), fitted robustly (Tukey bisquare) on the tokens that trade.
-- `launchOdds()` is a logistic fit on 525 peers (all but bridges, exchanges, liquid staking; held-out AUC and Brier shown): how often a protocol like this one records a token,
-  given how long it has been listed, its size and its 7-day TVL growth.
+- `launchValue()` is a size curve, ln(cap) against ln(TVL), plus a shrunken category effect (prior 12), fitted
+  robustly (Tukey bisquare) on 76 clean comps (traded tokens with cap $1M-$200M; 13 dead and 3 mega of 92
+  in-scope priced set aside) and capped at the 80th-percentile clean comp ($37.4M). Held-out miss: walk-forward
+  x1.60 median / x2.46 mean, leave-one-out x2.56 / x2.80.
+- `launchOdds()` is a logistic fit on 525 peers (all but bridges, exchanges, liquid staking): how often a
+  protocol like this one records a token, given time listed, category, size, 7-day growth, and whether a
+  sibling protocol already records a token (family flag from snapshot names only). Ten-fold Brier 0.145 /
+  AUC 0.87, walk-forward 0.181 / 0.81. Yield-family and chain count were tested and rejected.
 - `impliedValue()` = launch value x launch odds. The detail view splits it into one multiplier per input.
 - Every candidate term goes through two held-out tests (leave-one-out or ten-fold, and walk-forward by
   listing date). A term stays only if both improve; the page prints the whole record, kept or not.
